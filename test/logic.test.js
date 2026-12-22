@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../js/logic.js';
+import { readFileSync, existsSync } from 'node:fs';
+import { CATALOG, searchCatalog } from '../js/catalog.js';
 
 const S = L.DEFAULT_SETTINGS;
 const T = 1_000_000;
@@ -82,4 +84,20 @@ test('respaldo: rechaza archivos ajenos y sanea valores raros', () => {
   assert.equal(s.days[1].exercises[0].weight, 12.5);
   assert.equal(s.days[1].exercises[0].target, 1);
   assert.equal(s.active, null);
+});
+
+test('imágenes: la rutina de ejemplo las trae, las antiguas se completan y se respeta quitarla', () => {
+  assert.ok(L.exampleDays().every((d) => d.exercises.every((e) => e.img)));
+  assert.equal(L.normalizeExercise({ name: 'Extensión de Tríceps' }).img, 'triceps-pushdown-with-cable');
+  assert.equal(L.normalizeExercise({ name: 'Press banca', img: null }).img, null);
+  assert.equal(L.normalizeExercise({ name: 'Algo mío' }).img, null);
+  assert.equal(L.normalizeExercise({ name: 'x', img: '"><script>' }).img, null);
+});
+
+test('catálogo: archivos presentes, grupos válidos y búsqueda sin acentos', () => {
+  const list = JSON.parse(readFileSync(new URL('../img/list.json', import.meta.url)));
+  assert.equal(list.length, CATALOG.length * 2);
+  for (const f of list) assert.ok(existsSync(new URL('../img/' + f, import.meta.url)), f);
+  assert.ok(CATALOG.every((c) => L.GROUPS.includes(c.group)));
+  assert.ok(searchCatalog({ q: 'triceps maquina', machine: true }).length >= 1);
 });

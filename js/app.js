@@ -1,4 +1,5 @@
 import * as L from './logic.js';
+import { CATALOG, searchCatalog } from './catalog.js';
 import { load, save, persist, exportBackup } from './store.js';
 import * as alerts from './alerts.js';
 
@@ -9,6 +10,7 @@ let reps = 0;                  // repeticiones en pantalla, aún sin registrar
 let undo = [];
 let lastSecond = null;
 let editing = null;            // { dayId, ex, isNew }
+let pick = { q: '', group: '', machine: true }; // filtros del catálogo
 
 const $ = (s, root = document) => root.querySelector(s);
 const app = $('#app');
@@ -56,9 +58,13 @@ function render() {
       `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${label}</button>`).join('')}</nav>`;
 }
 
+const thumb = (img) => (img ? `<img class="thumb" src="img/${img}-1.webp" alt="" loading="lazy">` : '<span class="thumb none"></span>');
+/** Las dos posiciones del ejercicio alternándose. */
+const motion = (img, name) => `<span class="motion"><img src="img/${img}-1.webp" alt="${esc(name)}, posición inicial"><img src="img/${img}-2.webp" alt="${esc(name)}, posición final"></span>`;
+
 const exLine = (e, exercises) => {
   const p = exercises.find((x) => x.id === e.pairId);
-  return `<b>${esc(e.name)}</b><small>${esc(e.group)}, ${kg(e.weight)} kg, ${e.initial} + ${e.target}</small>${p ? `<small class="pair">En pareja con ${esc(p.name)}</small>` : ''}`;
+  return `<span class="ex">${thumb(e.img)}<span><b>${esc(e.name)}</b><small>${esc(e.group)}, ${kg(e.weight)} kg, ${e.initial} + ${e.target}</small>${p ? `<small class="pair">En pareja con ${esc(p.name)}</small>` : ''}</span></span>`;
 };
 
 function viewHoy() {
@@ -110,6 +116,7 @@ function viewAjustes() {
     <div class="stack"><button class="btn" data-act="export">Exportar respaldo</button>
     <button class="btn" data-act="import">Importar respaldo</button></div>
     <h2>Instalar en el celular</h2><p>Android: menú de Chrome, “Agregar a pantalla principal”. iPhone: en Safari, Compartir, “Agregar a inicio”.</p>
+    <p class="muted">Ilustraciones: <a href="https://github.com/everkinetic/data" target="_blank" rel="noopener">Everkinetic</a>, licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0</a>, reducidas de tamaño.</p>
     <p class="muted">${plural(state.sessions.length, 'sesión guardada', 'sesiones guardadas')}</p>`;
 }
 
@@ -132,7 +139,7 @@ function renderTraining() {
       <p class="big" id="clock" role="timer">${clock(L.remaining(w, Date.now()))}</p>
       <p class="sub">${w.phase === 'restSet' ? `Llevas ${done} de ${item.target}, faltan ${missing}` : `${done} repeticiones efectivas`}</p>`;
     controls = `${offer ? `<div class="offer"><p>Hazlo durante este descanso</p>
-        <button class="btn primary huge" data-act="goto" data-i="${w.offer}">${esc(offer.name)}<small>${esc(offer.group)}, ${kg(offer.weight)} kg</small></button></div>` : ''}
+        <button class="btn primary huge" data-act="goto" data-i="${w.offer}"><span class="ex">${offer.img ? thumb(offer.img) : ''}<span>${esc(offer.name)}<small>${esc(offer.group)}, ${kg(offer.weight)} kg</small></span></span></button></div>` : ''}
       ${w.phase === 'restEx' && next && w.next !== w.offer ? `<p class="next">Después: <b>${esc(next.name)}</b>, ${kg(next.weight)} kg</p>` : ''}
       <div class="row"><button class="btn" data-act="plus15">+15 s</button><button class="btn ${offer ? '' : 'primary'}" data-act="skip-rest">Saltar</button></div>`;
   } else {
@@ -148,7 +155,8 @@ function renderTraining() {
       <button class="btn slim" data-act="queue">Ejercicio ${w.current + 1} de ${w.items.length}</button>
       <button class="btn slim" data-act="undo" ${undo.length ? '' : 'disabled'}>Deshacer</button></header>
     <div class="title"><h1>${esc(item.name)}</h1><button class="weight" data-act="weight">${kg(item.weight)} kg</button></div>
-    <section class="tank"><div class="level" id="level"></div><div class="content">${body}</div></section>
+    <section class="tank"><div class="level" id="level"></div>
+      ${!rest && item.img ? `<button class="demo" data-act="demo" aria-label="Ver ejercicio en grande">${motion(item.img, item.name)}</button>` : ''}<div class="content">${body}</div></section>
     <div class="goal"><div class="bar"><i style="width:${Math.min(100, (done / item.target) * 100)}%"></i></div>
       <div class="sets">${sets || '<em>Aún sin series</em>'}</div></div>
     <div class="controls">${controls}</div></div>`;
@@ -220,13 +228,17 @@ function change(fn) {
 }
 
 // ---------- Editores ----------
-function editExercise(dayId, id) {
+/** draft: valores aún sin guardar, al volver del catálogo. */
+function editExercise(dayId, id, draft) {
   const day = dayById(dayId);
   const found = day.exercises.find((e) => e.id === id);
-  const ex = found ?? { ...L.normalizeExercise({}), name: '', group: 'Pecho' };
+  const ex = draft ?? found ?? { ...L.normalizeExercise({}), name: '', group: 'Pecho', img: null };
   editing = { dayId, ex, isNew: !found };
   const i = day.exercises.indexOf(found);
   openSheet(`<form id="ex-form"><h2>${found ? 'Editar ejercicio' : 'Nuevo ejercicio'}</h2>
+    ${ex.img ? `<div class="figure">${motion(ex.img, ex.name)}</div>` : ''}
+    <div class="row"><button type="button" class="btn" data-act="change-img">${ex.img ? 'Cambiar imagen' : 'Elegir imagen'}</button>
+    ${ex.img ? '<button type="button" class="btn" data-act="no-img">Quitar imagen</button>' : ''}</div>
     <div class="field"><label for="f-name">Nombre</label><input id="f-name" name="name" value="${esc(ex.name)}" maxlength="60" autocomplete="off" required></div>
     <div class="field"><label for="f-group">Grupo muscular</label><select id="f-group" name="group">${L.GROUPS.map((g) => `<option ${g === ex.group ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
     ${stepper('weight', 'Peso', ex.weight, state.settings.step, 'kg')}
@@ -240,6 +252,27 @@ function editExercise(dayId, id) {
       <button type="button" class="btn" data-act="move-ex" data-by="1" ${i === day.exercises.length - 1 ? 'disabled' : ''}>Bajar</button></div>
       <button type="button" class="btn danger" data-act="del-ex">Eliminar ejercicio</button>` : ''}
     <button type="button" class="btn" data-act="close">Cancelar</button></div></form>`);
+}
+
+/** Lo escrito en el formulario, para no perderlo al ir y volver del catálogo. */
+function readDraft() {
+  const f = Object.fromEntries(new FormData($('#ex-form')));
+  return { ...L.normalizeExercise({ ...editing.ex, ...f, pairId: f.pairId || null }), name: f.name };
+}
+
+const pickRows = () => {
+  const list = searchCatalog(pick);
+  return list.length ? list.map((c) => `<li><button data-act="picked" data-id="${c.id}"><span class="ex">${motion(c.id, c.name)}<span><b>${esc(c.name)}</b><small>${c.group}</small></span></span></button></li>`).join('')
+    : '<li>Nada con esos filtros. Prueba otra palabra o quita “Solo máquinas”.</li>';
+};
+
+function openCatalog() {
+  openSheet(`<h2>Elige un ejercicio</h2><form id="pick-form">
+    <input name="q" aria-label="Buscar" placeholder="Buscar" autocomplete="off" value="${esc(pick.q)}">
+    <select name="group" aria-label="Grupo muscular"><option value="">Todos los grupos</option>${L.GROUPS.filter((g) => CATALOG.some((c) => c.group === g)).map((g) => `<option ${g === pick.group ? 'selected' : ''}>${g}</option>`).join('')}</select>
+    ${toggle('machine', 'Solo máquinas y poleas', pick.machine)}</form>
+    <ol class="list catalog" id="pick-list">${pickRows()}</ol>
+    <div class="row sticky">${editing.draft ? '' : '<button class="btn" data-act="custom">Crear propio</button>'}<button class="btn" data-act="close">Cancelar</button></div>`);
 }
 
 function editDay(id) {
@@ -363,9 +396,26 @@ const actions = {
       state.days = state.days.filter((x) => x.id !== d.id);
     }),
   }),
-  'new-ex': (d) => editExercise(d.day, null),
+  'new-ex': (d) => { editing = { dayId: d.day }; pick = { ...pick, q: '', group: '' }; openCatalog(); },
+  custom: () => editExercise(editing.dayId, null),
+  'change-img': () => {
+    editing = { ...editing, draft: readDraft() };
+    pick = { q: '', group: editing.draft.group, machine: false };
+    openCatalog();
+  },
+  'no-img': () => { const d = readDraft(); editExercise(editing.dayId, d.id, { ...d, img: null }); },
+  picked: (d) => {
+    const c = CATALOG.find((x) => x.id === d.id);
+    const base = editing.draft ?? { ...L.normalizeExercise({}), name: '', group: c.group };
+    editExercise(editing.dayId, base.id, { ...base, name: base.name.trim() || c.name, img: c.id });
+  },
+  demo: () => {
+    const i = state.active.items[state.active.current];
+    openSheet(`<h2>${esc(i.name)}</h2><div class="poses"><figure><img src="img/${i.img}-1.webp" alt=""><figcaption>Inicio</figcaption></figure>
+      <figure><img src="img/${i.img}-2.webp" alt=""><figcaption>Final</figcaption></figure></div><button class="btn" data-act="close">Volver</button>`);
+  },
   'edit-ex': (d) => editExercise(d.day, d.id),
-  'move-ex': (d) => { const { dayId, ex } = editing; changeRoutine(() => move(dayById(dayId).exercises, ex, Number(d.by))); },
+  'move-ex': (d) => { const { dayId, ex } = editing; changeRoutine(() => move(dayById(dayId).exercises, dayById(dayId).exercises.find((e) => e.id === ex.id), Number(d.by))); },
   'del-ex': () => {
     const { dayId, ex } = editing;
     ask({
@@ -394,13 +444,14 @@ document.addEventListener('click', (ev) => {
 
 document.addEventListener('submit', (ev) => {
   ev.preventDefault();
+  if (ev.target.id === 'pick-form') { document.activeElement?.blur(); return; }
   const f = Object.fromEntries(new FormData(ev.target));
   if (ev.target.id === 'ex-form') {
     const { dayId, ex, isNew } = editing;
     if (!f.name.trim()) return;
     changeRoutine(() => {
       const list = dayById(dayId).exercises;
-      const next = L.normalizeExercise({ ...f, id: ex.id, pairId: ex.pairId });
+      const next = L.normalizeExercise({ ...f, id: ex.id, img: ex.img, pairId: list.find((e) => e.id === ex.id)?.pairId ?? null });
       if (isNew) list.push(next); else list[list.findIndex((e) => e.id === ex.id)] = next;
       L.setPair(list, ex.id, f.pairId || null);
     });
@@ -419,6 +470,13 @@ document.addEventListener('submit', (ev) => {
     closeSheet();
     render();
   }
+});
+
+document.addEventListener('input', (ev) => {
+  const form = ev.target.closest('#pick-form');
+  if (!form) return;
+  pick = { q: form.elements.q.value, group: form.elements.group.value, machine: form.elements.machine.checked };
+  $('#pick-list').innerHTML = pickRows();
 });
 
 document.addEventListener('change', async (ev) => {

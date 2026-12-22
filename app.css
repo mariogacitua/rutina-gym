@@ -101,3 +101,28 @@ body.flash::after { content: ""; position: fixed; inset: 0; background: var(--wo
 @keyframes flash { 0%, 50% { opacity: .85; } 25%, 100% { opacity: 0; } }
 @media (max-height: 620px) { .train { gap: 8px; } .btn.huge { min-height: 66px; font-size: 22px; } .reps .btn { min-height: 60px; } .tank { min-height: 96px; } .title h1 { font-size: 22px; } }
 @media (prefers-reduced-motion: reduce) { body.flash::after { animation: soft 1.2s forwards; } @keyframes soft { from { opacity: .5; } to { opacity: 0; } } }
+
+/* Ilustraciones: vienen sobre fondo blanco, así que se muestran en tarjetas claras. */
+.ex { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: center; text-align: left; }
+.ex > :only-child { grid-column: 1 / -1; }
+.thumb { width: 60px; height: 60px; border-radius: 12px; background: #fff; object-fit: contain; padding: 3px; }
+.thumb.none { background: var(--line); }
+.btn.huge .ex:has(.thumb) { font-size: 22px; }
+.motion { position: relative; display: block; background: #f4f1ea; border-radius: 14px; overflow: hidden; }
+.motion img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 6px; mix-blend-mode: multiply; }
+.motion img:last-child { animation: pose 2.4s steps(1) infinite; }
+.motion img:first-child { animation: pose 2.4s steps(1) -1.2s infinite; }
+@keyframes pose { 0% { opacity: 0; } 50%, 100% { opacity: 1; } }
+.figure .motion { height: 220px; }
+.catalog .motion { width: 104px; height: 104px; }
+.tank:has(.demo) { grid-template-columns: 1fr 1fr; place-items: stretch; }
+.tank:has(.demo) .content { align-self: center; padding: 8px 10px; }
+.tank:has(.demo) .big { font-size: min(46cqh, 30cqw); }
+.demo { position: relative; padding: 0; }
+.demo .motion { height: 100%; border-radius: 0; }
+.poses { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.poses figure { background: #f4f1ea; color: #17130a; border-radius: 14px; padding: 8px; text-align: center; font-weight: 700; }
+.poses img { width: 100%; height: 38dvh; object-fit: contain; mix-blend-mode: multiply; display: block; }
+.sticky { position: sticky; bottom: calc(-8px - var(--bottom)); }
+.sticky .btn { background: #35312a; }
+a { color: var(--work); }

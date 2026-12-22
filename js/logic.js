@@ -1,4 +1,5 @@
 // Reglas del entrenamiento. Funciones puras: sin DOM, sin almacenamiento, sin reloj propio.
+import { CATALOG, guessImage } from './catalog.js';
 
 export const GROUPS = ['Pecho', 'Espalda', 'Hombros', 'Bíceps', 'Tríceps', 'Piernas', 'Glúteos', 'Pantorrillas', 'Abdomen', 'Otro'];
 
@@ -32,6 +33,8 @@ export function normalizeExercise(e) {
     initial: int(e.initial, 12, 1, 100),
     target: int(e.target, 22, 1, 300),
     pairId: typeof e.pairId === 'string' ? e.pairId : null,
+    // Sin el campo: ejercicio creado antes de que hubiera imágenes. null: el usuario eligió no tener.
+    img: e.img === undefined ? guessImage(e.name) : CATALOG.some((c) => c.id === e.img) ? e.img : null,
   };
 }
 
@@ -64,7 +67,7 @@ function normalizeActive(w) {
   const items = w.items.map((i) => {
     const e = normalizeExercise({ ...obj(i), id: obj(i).exId });
     return {
-      exId: e.id, name: e.name, group: e.group, weight: e.weight, initial: e.initial, target: e.target, pairId: e.pairId,
+      exId: e.id, name: e.name, group: e.group, weight: e.weight, initial: e.initial, target: e.target, pairId: e.pairId, img: e.img,
       sets: normalizeSets(obj(i).sets),
       status: ['pending', 'done', 'skipped'].includes(obj(i).status) ? i.status : 'pending',
     };
@@ -148,7 +151,7 @@ export function createWorkout(day, settings, now) {
   return {
     dayId: day.id, dayName: day.name, startedAt: now, countInitial: settings.countInitial,
     items: day.exercises.map((e) => ({
-      exId: e.id, name: e.name, group: e.group, weight: e.weight, initial: e.initial, target: e.target, pairId: e.pairId,
+      exId: e.id, name: e.name, group: e.group, weight: e.weight, initial: e.initial, target: e.target, pairId: e.pairId, img: e.img ?? null,
       sets: [], status: 'pending',
     })),
     current: 0, phase: 'set', next: null, offer: null, timer: null,
@@ -233,14 +236,14 @@ export function toSession(w, now) {
 }
 
 export function exampleDays() {
-  const ex = (name, group, weight) => ({ id: uid(), name, group, weight, initial: 12, target: 22, pairId: null });
+  const ex = (name, group, weight) => ({ id: uid(), name, group, weight, initial: 12, target: 22, pairId: null, img: guessImage(name) });
   const day = (name, exercises, pairs) => {
     for (const [a, b] of pairs) setPair(exercises, exercises[a].id, exercises[b].id);
     return { id: uid(), name, exercises };
   };
   return [
-    day('A: Pecho y espalda', [ex('Press banca', 'Pecho', 40), ex('Remo con barra', 'Espalda', 40), ex('Press inclinado', 'Pecho', 14), ex('Jalón al pecho', 'Espalda', 45)], [[0, 1], [2, 3]]),
-    day('B: Piernas', [ex('Prensa', 'Piernas', 100), ex('Curl femoral', 'Piernas', 30), ex('Pantorrilla de pie', 'Pantorrillas', 40)], []),
-    day('C: Hombros y brazos', [ex('Press militar', 'Hombros', 25), ex('Curl de bíceps', 'Bíceps', 10), ex('Extensión de tríceps', 'Tríceps', 20)], [[1, 2]]),
+    day('A: Pecho y espalda', [ex('Press banca', 'Pecho', 40), ex('Remo sentado en polea', 'Espalda', 40), ex('Press inclinado con mancuernas', 'Pecho', 14), ex('Jalón al pecho', 'Espalda', 45)], [[0, 1], [2, 3]]),
+    day('B: Piernas', [ex('Prensa de piernas', 'Piernas', 100), ex('Curl femoral acostado', 'Piernas', 30), ex('Pantorrillas de pie en máquina', 'Pantorrillas', 40)], []),
+    day('C: Hombros y brazos', [ex('Press militar', 'Hombros', 25), ex('Curl con mancuernas', 'Bíceps', 10), ex('Extensión de tríceps en polea', 'Tríceps', 20)], [[1, 2]]),
   ];
 }
