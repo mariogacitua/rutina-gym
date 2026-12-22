@@ -101,3 +101,27 @@ test('catálogo: archivos presentes, grupos válidos y búsqueda sin acentos', (
   assert.ok(CATALOG.every((c) => L.GROUPS.includes(c.group)));
   assert.ok(searchCatalog({ q: 'triceps maquina', machine: true }).length >= 1);
 });
+
+test('mini series de cualquier cantidad: sigue con 30 s hasta sumar al menos 22', () => {
+  const w = start();
+  L.registerSet(w, 12, S, T);
+  for (const r of [7, 6, 5, 3]) {
+    L.endRest(w); L.registerSet(w, r, S, T);
+    assert.equal(w.phase, 'restSet');
+    assert.equal(L.remaining(w, T), 30_000);
+  }
+  L.endRest(w); L.registerSet(w, 1, S, T); // 22 justos
+  assert.equal(w.phase, 'restEx');
+});
+
+test('sugerencia: sesión anterior como guía, sin pasar de lo último de hoy', () => {
+  const mini = (reps) => ({ reps, weight: 0, kind: 'mini' });
+  const ini = { reps: 12, weight: 0, kind: 'initial' };
+  const past = [{ items: [{ exId: 'a', sets: [ini, mini(7), mini(6), mini(5)] }] }];
+  const at = (...sets) => ({ exId: 'a', initial: 12, sets });
+  assert.equal(L.suggestedReps(at(), past), 12);
+  assert.equal(L.suggestedReps(at(ini), past), 7);
+  assert.equal(L.suggestedReps(at(ini, mini(5)), past), 5);
+  assert.equal(L.suggestedReps(at(ini, mini(9)), past), 6);
+  assert.equal(L.suggestedReps(at(ini)), 6);
+});

@@ -1,5 +1,5 @@
 // Subir VERSION en cada publicación: es lo que hace llegar los cambios al teléfono.
-const VERSION = '2';
+const VERSION = '3';
 const PREFIX = 'rutina-gym-'; // github.io comparte cachés entre proyectos: solo se tocan las propias
 const CACHE = PREFIX + VERSION;
 const IMAGES = PREFIX + 'img-1'; // aparte, para no bajar las ilustraciones en cada versión

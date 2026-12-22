@@ -162,10 +162,19 @@ export function createWorkout(day, settings, now) {
 export const effective = (item, countInitial) =>
   item.sets.reduce((n, s) => n + (s.kind === 'mini' || countInitial ? s.reps : 0), 0);
 
-export function suggestedReps(item) {
-  if (!item.sets.length) return item.initial;
-  const last = item.sets[item.sets.length - 1];
-  return last.kind === 'mini' ? last.reps : Math.min(8, last.reps || 8);
+/**
+ * Número con que parte el contador. Es solo un punto de partida: las mini series son de lo que salga.
+ * Usa la misma mini serie de la sesión anterior, sin pasar de la última de hoy (el cansancio solo baja).
+ */
+export function suggestedReps(item, sessions = []) {
+  const k = item.sets.length;
+  if (!k) return item.initial;
+  const before = sessions.findLast((s) => s.items.some((i) => i.exId === item.exId))
+    ?.items.find((i) => i.exId === item.exId).sets[k]?.reps;
+  const last = item.sets[k - 1];
+  const today = last.kind === 'mini' ? last.reps : Math.max(1, Math.round(last.reps / 2));
+  if (!before) return today;
+  return last.kind === 'mini' ? Math.min(before, today) : before;
 }
 
 const timer = (seconds, now) => ({ endsAt: now + seconds * 1000, total: seconds });

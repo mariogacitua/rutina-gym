@@ -209,7 +209,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 function resetReps() {
   const w = state.active;
-  if (w) reps = L.suggestedReps(w.items[w.current]);
+  if (w) reps = L.suggestedReps(w.items[w.current], state.sessions);
 }
 
 /** Aplica un cambio al entrenamiento dejando cómo deshacerlo. */
@@ -244,7 +244,7 @@ function editExercise(dayId, id, draft) {
     ${stepper('weight', 'Peso', ex.weight, state.settings.step, 'kg')}
     ${stepper('initial', 'Serie inicial', ex.initial, 1, 'reps')}
     ${stepper('target', 'Meta de repeticiones efectivas', ex.target, 1, 'reps')}
-    <p class="muted">El ejercicio termina al llegar a la meta. Con 22, tres mini series de 8 lo cierran en 24.</p>
+    <p class="muted">Las mini series pueden ser de cualquier cantidad. El ejercicio termina cuando suman la meta o más.</p>
     <div class="field"><label for="f-pair">En pareja con</label><select id="f-pair" name="pairId"><option value="">Ninguno</option>${day.exercises.filter((e) => e !== found).map((e) =>
       `<option value="${esc(e.id)}" ${e.id === ex.pairId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div>
     <div class="stack"><button class="btn primary" type="submit">Guardar</button>
