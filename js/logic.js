@@ -55,6 +55,8 @@ function normalizeSession(s) {
     startedAt: num(s.startedAt, 0, 0, 1e14),
     finishedAt: num(s.finishedAt, num(s.startedAt, 0, 0, 1e14), 0, 1e14),
     countInitial: !!s.countInitial,
+    manual: !!s.manual,     // marcada en el calendario, sin series
+    advanced: !!s.advanced, // marcarla hizo avanzar la rutina
     items: arr(s.items).map((i) => {
       const e = normalizeExercise({ ...obj(i), id: obj(i).exId });
       return { exId: e.id, name: e.name, group: e.group, initial: e.initial, target: e.target, sets: normalizeSets(obj(i).sets) };
@@ -85,6 +87,13 @@ function normalizeActive(w) {
   };
 }
 
+function normalizePlan(plan) {
+  return arr(plan)
+    .filter((p) => /^\d{4}-\d{2}-\d{2}$/.test(obj(p).from))
+    .map((p) => ({ from: p.from, days: [...new Set(arr(p.days).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() }))
+    .sort((a, b) => (a.from < b.from ? -1 : 1));
+}
+
 /** Acepta cualquier cosa (disco dañado, respaldo ajeno) y devuelve un estado usable. */
 export function normalizeState(raw) {
   raw = obj(raw);
@@ -107,6 +116,7 @@ export function normalizeState(raw) {
     },
     days,
     nextDayId: days.some((d) => d.id === raw.nextDayId) ? raw.nextDayId : days[0]?.id ?? null,
+    plan: normalizePlan(raw.plan),
     active: normalizeActive(raw.active),
     sessions: arr(raw.sessions).map(normalizeSession),
   };
@@ -255,4 +265,21 @@ export function exampleDays() {
     day('B: Piernas', [ex('Prensa de piernas', 'Piernas', 100), ex('Curl femoral acostado', 'Piernas', 30), ex('Pantorrillas de pie en máquina', 'Pantorrillas', 40)], []),
     day('C: Hombros y brazos', [ex('Press militar', 'Hombros', 25), ex('Curl con mancuernas', 'Bíceps', 10), ex('Extensión de tríceps en polea', 'Tríceps', 20)], [[1, 2]]),
   ];
+}
+
+/** Marca un día como entrenado sin registrar series. Si era la sesión pendiente, la rutina avanza. */
+export function addManual(state, day, at) {
+  const advanced = day.id === state.nextDayId;
+  state.sessions.push({ id: uid(), dayId: day.id, dayName: day.name, startedAt: at, finishedAt: at, countInitial: false, manual: true, advanced, items: [] });
+  state.sessions.sort((a, b) => a.startedAt - b.startedAt);
+  if (advanced) state.nextDayId = dayAfter(state.days, day.id);
+  return advanced;
+}
+
+/** Quita una marca y devuelve la rutina atrás, salvo que ya haya seguido avanzando. */
+export function removeManual(state, id) {
+  const s = state.sessions.find((x) => x.id === id && x.manual);
+  if (!s) return;
+  state.sessions = state.sessions.filter((x) => x !== s);
+  if (s.advanced && state.days.some((d) => d.id === s.dayId) && state.nextDayId === dayAfter(state.days, s.dayId)) state.nextDayId = s.dayId;
 }

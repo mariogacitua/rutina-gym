@@ -1,5 +1,6 @@
 import * as L from './logic.js';
 import { CATALOG, searchCatalog } from './catalog.js';
+import * as C from './calendar.js';
 import { load, save, persist, exportBackup } from './store.js';
 import * as alerts from './alerts.js';
 
@@ -10,6 +11,7 @@ let reps = 0;                  // repeticiones en pantalla, aún sin registrar
 let undo = [];
 let lastSecond = null;
 let editing = null;            // { dayId, ex, isNew }
+let month = null;               // { y, m } visible en el calendario
 let pick = { q: '', group: '', machine: true }; // filtros del catálogo
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -52,9 +54,9 @@ function render() {
   document.body.classList.toggle('training', !!inTraining);
   alerts.keepAwake(!!inTraining);
   if (inTraining) { renderTraining(); return; }
-  const views = { hoy: viewHoy, rutina: viewRutina, ajustes: viewAjustes };
+  const views = { hoy: viewHoy, calendario: viewCalendario, rutina: viewRutina, ajustes: viewAjustes };
   app.innerHTML = `<main>${views[tab]()}</main>
-    <nav>${[['hoy', 'Hoy'], ['rutina', 'Rutina'], ['ajustes', 'Ajustes']].map(([id, label]) =>
+    <nav>${[['hoy', 'Hoy'], ['calendario', 'Calendario'], ['rutina', 'Rutina'], ['ajustes', 'Ajustes']].map(([id, label]) =>
       `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${label}</button>`).join('')}</nav>`;
 }
 
@@ -67,6 +69,93 @@ const exLine = (e, exercises) => {
   return `<span class="ex">${thumb(e.img)}<span><b>${esc(e.name)}</b><small>${esc(e.group)}, ${kg(e.weight)} kg, ${e.initial} + ${e.target}</small>${p ? `<small class="pair">En pareja con ${esc(p.name)}</small>` : ''}</span></span>`;
 };
 
+const today = () => C.key(Date.now());
+const longDate = (k) => C.toDate(k).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' });
+const DAYS = [[1, 'L', 'lunes'], [2, 'M', 'martes'], [3, 'M', 'miércoles'], [4, 'J', 'jueves'], [5, 'V', 'viernes'], [6, 'S', 'sábado'], [0, 'D', 'domingo']];
+
+function whenText(k) {
+  if (k === C.addDays(today(), 1)) return 'mañana';
+  return k <= C.addDays(today(), 6) ? `el ${C.toDate(k).toLocaleDateString('es-CL', { weekday: 'long' })}` : `el ${longDate(k)}`;
+}
+
+/** Encabezado de Hoy según el plan: toca, descanso, o ya entrenaste. */
+function todayStatus() {
+  const t = today();
+  const next = C.upcoming(state, t, C.addDays(t, 14))[0];
+  const missed = C.missedSince(state.sessions, state.plan, t);
+  const trained = C.byDate(state.sessions).has(t);
+  const lead = trained ? `Hoy ya entrenaste. Sigue${next ? ` ${whenText(next.key)}` : ''}`
+    : next && next.key !== t ? `Hoy descansas. Sigue ${whenText(next.key)}` : 'Hoy toca';
+  const note = missed.length ? `${missed.length === 1 ? `El ${longDate(missed[0])} no entrenaste` : `Llevas ${missed.length} días planificados sin entrenar`}. No perdiste nada: esta es la sesión que quedó pendiente.` : '';
+  return { lead, note };
+}
+
+function streakBox() {
+  if (!state.plan.length) return '';
+  const n = C.streak(state.sessions, state.plan, today());
+  const m = today().slice(0, 7);
+  const inMonth = [...C.byDate(state.sessions).keys()].filter((k) => k.startsWith(m)).length;
+  return `<div class="stats"><p><b>${n}</b>${n === 1 ? 'día de racha' : 'días de racha'}</p><p><b>${inMonth}</b>${inMonth === 1 ? 'día este mes' : 'días este mes'}</p></div>`;
+}
+
+function weekPicker() {
+  const on = C.planAt(state.plan, today());
+  return `<div class="week" role="group" aria-label="Días en que entrenas">${DAYS.map(([d, l, name]) =>
+    `<button data-act="weekday" data-d="${d}" aria-label="${name}" aria-pressed="${on.includes(d)}">${l}</button>`).join('')}</div>`;
+}
+
+function viewCalendario() {
+  const t = today();
+  month ??= { y: C.toDate(t).getFullYear(), m: C.toDate(t).getMonth() };
+  const { y, m } = month;
+  const cells = C.monthCells(y, m);
+  const done = C.byDate(state.sessions);
+  const ahead = C.upcoming(state, t, cells.at(-1) > t ? cells.at(-1) : t);
+  const plan = new Map(ahead.map((u) => [u.key, dayById(u.dayId)]));
+  const next = C.upcoming(state, t, C.addDays(t, 28)).slice(0, 4);
+  const has = C.planAt(state.plan, t).length > 0;
+  const title = new Date(y, m, 1, 12).toLocaleDateString('es-CL', { month: 'long', year: 'numeric' });
+
+  const cell = (k) => {
+    if (!k) return '<span></span>';
+    const s = done.get(k);
+    const p = plan.get(k);
+    const missed = !s && k < t && C.isPlanned(state.plan, k);
+    const kind = s ? 'done' : missed ? 'missed' : p ? 'plan' : '';
+    const label = s ? C.shortLabel(s.at(-1).dayName) : missed ? '✕' : p ? C.shortLabel(p.name) : '';
+    const say = s ? `entrenaste ${s.at(-1).dayName}` : missed ? 'no entrenaste' : p ? `toca ${p.name}` : 'sin entrenamiento';
+    return `<button class="${kind}${k === t ? ' today' : ''}" data-act="cal-day" data-k="${k}" aria-label="${esc(`${longDate(k)}, ${say}`)}">
+      <i>${Number(k.slice(8))}</i><b>${esc(label)}</b></button>`;
+  };
+
+  return `<h1>Calendario</h1>${streakBox()}
+    <h2>Días en que entrenas</h2>${has ? '' : '<p>Elígelos para ver qué toca cada fecha y llevar tu racha.</p>'}${weekPicker()}
+    <div class="month"><button data-act="month" data-by="-1" aria-label="Mes anterior">‹</button><h2>${title}</h2><button data-act="month" data-by="1" aria-label="Mes siguiente">›</button></div>
+    <div class="cal">${DAYS.map(([, l]) => `<span class="dow" aria-hidden="true">${l}</span>`).join('')}${cells.map(cell).join('')}</div>
+    <p class="legend"><span class="done">Entrenaste</span><span class="plan">Toca</span><span class="missed">Faltaste</span></p>
+    <p class="muted">Toca un día pasado para marcarlo como entrenado.</p>
+    ${next.length ? `<h2>Próximas sesiones</h2><ol class="list">${next.map((u) => `<li><b>${esc(dayById(u.dayId).name)}</b><small>${u.key === t ? 'Hoy' : longDate(u.key)}</small></li>`).join('')}</ol>` : ''}`;
+}
+
+function openCalDay(k) {
+  const sessions = C.byDate(state.sessions).get(k) ?? [];
+  const title = `<h2 class="cap">${longDate(k)}</h2>`;
+  const close = '<button class="btn" data-act="close">Cerrar</button>';
+  if (sessions.length) {
+    openSheet(`${title}${sessions.map((s) => `<p><b>${esc(s.dayName)}</b></p>${s.items.length
+      ? `<ol class="list">${s.items.map((i) => `<li><b>${esc(i.name)}</b><small>${kg(i.sets.at(-1)?.weight ?? 0)} kg, ${i.sets.map((x) => x.reps).join(' + ')}</small></li>`).join('')}</ol>`
+      : `<p class="muted">Marcado a mano, sin series registradas.</p><button class="btn danger" data-act="unmark" data-id="${esc(s.id)}">Quitar marca</button>`}`).join('')}${close}`);
+  } else if (k > today()) {
+    const u = C.upcoming(state, today(), k).find((x) => x.key === k);
+    openSheet(`${title}<p>${u ? `Toca ${esc(dayById(u.dayId).name)}, si no te saltas ninguna sesión antes.` : 'Día de descanso.'}</p>${close}`);
+  } else if (!state.days.length) {
+    openSheet(`${title}<p>Primero crea tu rutina para poder marcar qué entrenaste.</p>${close}`);
+  } else {
+    openSheet(`${title}<p>¿Entrenaste ese día sin usar la app? Elige qué hiciste para marcarlo.</p><div class="stack">${state.days.map((d) =>
+      `<button class="btn" data-act="mark" data-k="${k}" data-id="${esc(d.id)}">${esc(d.name)}${d.id === state.nextDayId ? '<small>Es la sesión pendiente: la rutina avanzará</small>' : ''}</button>`).join('')}${close}</div>`);
+  }
+}
+
 function viewHoy() {
   if (!state.days.length) {
     return `<h1>Arma tu rutina</h1><p>Crea tus días con sus ejercicios, o parte de un ejemplo y cámbialo a tu gusto.</p>
@@ -76,10 +165,12 @@ function viewHoy() {
   const day = dayById(state.nextDayId);
   const last = state.sessions.at(-1);
   const others = state.days.filter((d) => d !== day);
-  return `<p class="lead">Hoy toca</p><h1>${esc(day.name)}</h1>
+  const { lead, note } = todayStatus();
+  return `<p class="lead">${lead}</p><h1>${esc(day.name)}</h1>${note ? `<p>${note}</p>` : ''}
+    ${state.plan.length ? streakBox() : '<button class="btn" data-act="tab" data-id="calendario">Elegir mis días de entrenamiento</button>'}
     ${day.exercises.length ? `<ol class="list">${day.exercises.map((e) => `<li>${exLine(e, day.exercises)}</li>`).join('')}</ol>`
       : '<p>Este día aún no tiene ejercicios. Agrégalos en Rutina.</p>'}
-    ${last ? `<p class="muted">Última sesión: ${esc(last.dayName)}, ${new Date(last.finishedAt).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' })}.</p>` : ''}
+    ${last ? `<p class="muted">Última sesión: ${esc(last.dayName)}, ${longDate(C.key(last.startedAt))}.</p>` : ''}
     ${others.length ? `<h2>Hacer otro día</h2><div class="chips">${others.map((d) => `<button data-act="pick-day" data-id="${esc(d.id)}">${esc(d.name)}</button>`).join('')}</div>` : ''}
     <div class="dock">${state.active ? '<button class="btn primary huge" data-act="resume">Continuar entrenamiento</button>'
       : `<button class="btn primary huge" data-act="start" ${day.exercises.length ? '' : 'disabled'}>Empezar</button>`}</div>`;
@@ -205,7 +296,15 @@ function tickTimer() {
   }
 }
 setInterval(tickTimer, 200);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tickTimer(); });
+let shownDay = C.key(Date.now());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  tickTimer();
+  if (shownDay !== C.key(Date.now())) { // la app quedó abierta de un día para otro
+    shownDay = C.key(Date.now());
+    if (!training && !sheet.open) render();
+  }
+});
 
 function resetReps() {
   const w = state.active;
@@ -305,7 +404,29 @@ function changeRoutine(fn) {
 
 // ---------- Acciones ----------
 const actions = {
-  tab: (d) => { tab = d.id; render(); scrollTo(0, 0); },
+  weekday: (d) => {
+    const set = new Set(C.planAt(state.plan, today()));
+    const n = Number(d.d);
+    if (!set.delete(n)) set.add(n);
+    state.plan = C.setPlan(state.plan, set, today());
+    commit();
+    render();
+  },
+  month: (d) => {
+    const x = new Date(month.y, month.m + Number(d.by), 1, 12);
+    month = { y: x.getFullYear(), m: x.getMonth() };
+    render();
+  },
+  'cal-day': (d) => openCalDay(d.k),
+  mark: (d) => {
+    const advanced = L.addManual(state, dayById(d.id), C.toDate(d.k).getTime());
+    commit();
+    closeSheet();
+    render();
+    toast(advanced ? 'Día marcado. La rutina avanzó.' : 'Día marcado.');
+  },
+  unmark: (d) => { L.removeManual(state, d.id); commit(); closeSheet(); render(); },
+  tab: (d) => { tab = d.id; month = null; render(); scrollTo(0, 0); },
   close: closeSheet,
   confirm: () => { const run = onConfirm; onConfirm = null; closeSheet(); run?.(); },
   reload: () => location.reload(),
