@@ -1,0 +1,456 @@
+import * as L from './logic.js';
+import { load, save, persist, exportBackup } from './store.js';
+import * as alerts from './alerts.js';
+
+let state = load();
+let tab = 'hoy';
+let training = !!state.active; // un entrenamiento a medias se retoma solo
+let reps = 0;                  // repeticiones en pantalla, aún sin registrar
+let undo = [];
+let lastSecond = null;
+let editing = null;            // { dayId, ex, isNew }
+
+const $ = (s, root = document) => root.querySelector(s);
+const app = $('#app');
+const sheet = $('#sheet');
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const kg = (n) => String(Math.round(n * 100) / 100).replace('.', ',');
+const clock = (ms) => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const dayById = (id) => state.days.find((d) => d.id === id);
+const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+
+function commit() {
+  if (!save(state)) toast('No se pudo guardar. Exporta un respaldo ahora.');
+}
+
+let toastTimer;
+function toast(text, action) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(text)}</span>${action ? `<button data-act="${action.act}">${esc(action.label)}</button>` : ''}`;
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  if (!action) toastTimer = setTimeout(() => t.classList.remove('on'), 3500);
+}
+
+// ---------- Hoja inferior ----------
+function openSheet(html) { sheet.innerHTML = html; if (!sheet.open) sheet.showModal(); sheet.scrollTop = 0; }
+function closeSheet() { if (sheet.open) sheet.close(); }
+
+let onConfirm = null;
+function ask({ title, text, yes, danger, run }) {
+  onConfirm = run;
+  openSheet(`<h2>${esc(title)}</h2><p>${esc(text)}</p>
+    <div class="stack"><button class="btn ${danger ? 'danger' : 'primary'}" data-act="confirm">${esc(yes)}</button>
+    <button class="btn" data-act="close">Volver</button></div>`);
+}
+
+// ---------- Pantallas ----------
+function render() {
+  const inTraining = training && state.active;
+  document.body.classList.toggle('training', !!inTraining);
+  alerts.keepAwake(!!inTraining);
+  if (inTraining) { renderTraining(); return; }
+  const views = { hoy: viewHoy, rutina: viewRutina, ajustes: viewAjustes };
+  app.innerHTML = `<main>${views[tab]()}</main>
+    <nav>${[['hoy', 'Hoy'], ['rutina', 'Rutina'], ['ajustes', 'Ajustes']].map(([id, label]) =>
+      `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${label}</button>`).join('')}</nav>`;
+}
+
+const exLine = (e, exercises) => {
+  const p = exercises.find((x) => x.id === e.pairId);
+  return `<b>${esc(e.name)}</b><small>${esc(e.group)}, ${kg(e.weight)} kg, ${e.initial} + ${e.target}</small>${p ? `<small class="pair">En pareja con ${esc(p.name)}</small>` : ''}`;
+};
+
+function viewHoy() {
+  if (!state.days.length) {
+    return `<h1>Arma tu rutina</h1><p>Crea tus días con sus ejercicios, o parte de un ejemplo y cámbialo a tu gusto.</p>
+      <div class="stack"><button class="btn primary" data-act="new-day">Crear mi primer día</button>
+      <button class="btn" data-act="example">Cargar rutina de ejemplo</button></div>`;
+  }
+  const day = dayById(state.nextDayId);
+  const last = state.sessions.at(-1);
+  const others = state.days.filter((d) => d !== day);
+  return `<p class="lead">Hoy toca</p><h1>${esc(day.name)}</h1>
+    ${day.exercises.length ? `<ol class="list">${day.exercises.map((e) => `<li>${exLine(e, day.exercises)}</li>`).join('')}</ol>`
+      : '<p>Este día aún no tiene ejercicios. Agrégalos en Rutina.</p>'}
+    ${last ? `<p class="muted">Última sesión: ${esc(last.dayName)}, ${new Date(last.finishedAt).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' })}.</p>` : ''}
+    ${others.length ? `<h2>Hacer otro día</h2><div class="chips">${others.map((d) => `<button data-act="pick-day" data-id="${esc(d.id)}">${esc(d.name)}</button>`).join('')}</div>` : ''}
+    <div class="dock">${state.active ? '<button class="btn primary huge" data-act="resume">Continuar entrenamiento</button>'
+      : `<button class="btn primary huge" data-act="start" ${day.exercises.length ? '' : 'disabled'}>Empezar</button>`}</div>`;
+}
+
+function viewRutina() {
+  return `<h1>Rutina</h1>${state.days.map((d) => `
+    <section class="day"><header><h2>${esc(d.name)}</h2><button class="link" data-act="edit-day" data-id="${esc(d.id)}">Editar día</button></header>
+      <ol class="list">${d.exercises.map((e) => `<li><button data-act="edit-ex" data-day="${esc(d.id)}" data-id="${esc(e.id)}">${exLine(e, d.exercises)}</button></li>`).join('')}</ol>
+      <button class="btn" data-act="new-ex" data-day="${esc(d.id)}">Agregar ejercicio</button></section>`).join('')}
+    <div class="stack"><button class="btn primary" data-act="new-day">Agregar día</button>
+    ${state.days.length ? '' : '<button class="btn" data-act="example">Cargar rutina de ejemplo</button>'}</div>`;
+}
+
+const stepper = (name, label, value, step, unit = '') => `
+  <div class="field"><label for="f-${name}">${label}</label><div class="stepper">
+    <button type="button" data-act="step" data-for="f-${name}" data-by="${-step}" aria-label="Bajar ${label}">−</button>
+    <input id="f-${name}" name="${name}" inputmode="decimal" autocomplete="off" value="${kg(value)}"><span>${unit}</span>
+    <button type="button" data-act="step" data-for="f-${name}" data-by="${step}" aria-label="Subir ${label}">+</button></div></div>`;
+const toggle = (name, label, on, note = '') => `
+  <label class="toggle"><span>${label}${note ? `<small>${note}</small>` : ''}</span><input type="checkbox" name="${name}" ${on ? 'checked' : ''}></label>`;
+
+function viewAjustes() {
+  const s = state.settings;
+  return `<h1>Ajustes</h1><form id="settings">
+    ${stepper('restSet', 'Descanso entre mini series', s.restSet, 5, 's')}
+    ${stepper('restEx', 'Descanso entre ejercicios', s.restEx, 15, 's')}
+    ${stepper('step', 'Salto de peso', s.step, 0.5, 'kg')}
+    ${toggle('sound', 'Sonido', s.sound)}
+    ${toggle('vibrate', 'Vibración', s.vibrate, alerts.canVibrate() ? '' : 'Este navegador no permite vibrar')}
+    ${toggle('countInitial', 'La serie inicial suma a la meta', s.countInitial, 'Rige desde el próximo entrenamiento')}
+    </form><button class="btn" data-act="test-alarm">Probar aviso</button>
+    <h2>Respaldo</h2><p>Tus datos viven solo en este teléfono. Guarda una copia de vez en cuando.</p>
+    <div class="stack"><button class="btn" data-act="export">Exportar respaldo</button>
+    <button class="btn" data-act="import">Importar respaldo</button></div>
+    <h2>Instalar en el celular</h2><p>Android: menú de Chrome, “Agregar a pantalla principal”. iPhone: en Safari, Compartir, “Agregar a inicio”.</p>
+    <p class="muted">${plural(state.sessions.length, 'sesión guardada', 'sesiones guardadas')}</p>`;
+}
+
+function renderTraining() {
+  const w = state.active;
+  if (w.phase === 'summary') return renderSummary(w);
+  const item = w.items[w.current];
+  const done = L.effective(item, w.countInitial);
+  const rest = w.phase !== 'set';
+  const first = !item.sets.length;
+  const sets = item.sets.map((s) => `<span class="${s.kind}">${s.reps}</span>`).join('');
+  const missing = Math.max(0, item.target - done);
+
+  let body;
+  let controls;
+  if (rest) {
+    const offer = w.offer !== null ? w.items[w.offer] : null;
+    const next = w.next !== null ? w.items[w.next] : null;
+    body = `<p class="what">${w.phase === 'restSet' ? 'Descansa' : `${esc(item.name)} listo`}</p>
+      <p class="big" id="clock" role="timer">${clock(L.remaining(w, Date.now()))}</p>
+      <p class="sub">${w.phase === 'restSet' ? `Llevas ${done} de ${item.target}, faltan ${missing}` : `${done} repeticiones efectivas`}</p>`;
+    controls = `${offer ? `<div class="offer"><p>Hazlo durante este descanso</p>
+        <button class="btn primary huge" data-act="goto" data-i="${w.offer}">${esc(offer.name)}<small>${esc(offer.group)}, ${kg(offer.weight)} kg</small></button></div>` : ''}
+      ${w.phase === 'restEx' && next && w.next !== w.offer ? `<p class="next">Después: <b>${esc(next.name)}</b>, ${kg(next.weight)} kg</p>` : ''}
+      <div class="row"><button class="btn" data-act="plus15">+15 s</button><button class="btn ${offer ? '' : 'primary'}" data-act="skip-rest">Saltar</button></div>`;
+  } else {
+    body = `<p class="what">${first ? 'Serie inicial' : `Mini serie ${item.sets.length}, al fallo`}</p>
+      <p class="big">${reps}</p>
+      <p class="sub">${first ? `Después, ${item.target} efectivas en mini series` : `Llevas ${done} de ${item.target}, faltan ${missing}`}</p>`;
+    controls = `<div class="row reps"><button class="btn" data-act="rep" data-by="-1" aria-label="Una repetición menos">−</button>
+        <button class="btn" data-act="rep" data-by="1" aria-label="Una repetición más">+</button></div>
+      <button class="btn primary huge" data-act="log">Listo, ${plural(reps, 'repetición', 'repeticiones')}</button>`;
+  }
+  app.innerHTML = `<div class="train ${rest ? 'rest' : 'work'}">
+    <header><button class="btn slim" data-act="leave">Salir</button>
+      <button class="btn slim" data-act="queue">Ejercicio ${w.current + 1} de ${w.items.length}</button>
+      <button class="btn slim" data-act="undo" ${undo.length ? '' : 'disabled'}>Deshacer</button></header>
+    <div class="title"><h1>${esc(item.name)}</h1><button class="weight" data-act="weight">${kg(item.weight)} kg</button></div>
+    <section class="tank"><div class="level" id="level"></div><div class="content">${body}</div></section>
+    <div class="goal"><div class="bar"><i style="width:${Math.min(100, (done / item.target) * 100)}%"></i></div>
+      <div class="sets">${sets || '<em>Aún sin series</em>'}</div></div>
+    <div class="controls">${controls}</div></div>`;
+  lastSecond = null;
+  tickTimer();
+}
+
+function renderSummary(w) {
+  const did = w.items.filter((i) => i.sets.length);
+  app.innerHTML = `<main class="summary"><h1>Entrenamiento completo</h1>
+    <p>${esc(w.dayName)}, ${plural(Math.max(1, Math.round((Date.now() - w.startedAt) / 60000)), 'minuto', 'minutos')}.</p>
+    <ol class="list">${w.items.map((i, n) => `<li><button data-act="goto" data-i="${n}"><b>${esc(i.name)}</b><small>${i.sets.length
+      ? `${kg(i.sets.at(-1).weight)} kg, ${i.sets.map((s) => s.reps).join(' + ')}` : 'Saltado. Toca para hacerlo'}</small></button></li>`).join('')}</ol>
+    <div class="dock"><button class="btn" data-act="undo" ${undo.length ? '' : 'disabled'}>Deshacer lo último</button>
+      <button class="btn primary huge" data-act="finish">${did.length ? 'Guardar sesión' : 'Cerrar sin guardar'}</button></div></main>`;
+}
+
+// ---------- Cronómetro ----------
+function tickTimer() {
+  const w = state.active;
+  if (!training || !w?.timer) return;
+  const now = Date.now();
+  const left = L.remaining(w, now);
+  if (left <= 0) {
+    const late = now - w.timer.endsAt;
+    L.endRest(w);
+    resetReps();
+    commit();
+    render(); // una hoja abierta (por ejemplo, el peso) sigue ahí
+    if (late < 60_000) { // tras una ausencia larga el aviso ya no sirve
+      alerts.alarm(state.settings);
+      document.body.classList.remove('flash');
+      void document.body.offsetWidth;
+      document.body.classList.add('flash');
+    }
+    return;
+  }
+  const level = $('#level');
+  if (level) level.style.transform = `scaleY(${Math.min(1, left / (w.timer.total * 1000))})`;
+  const sec = Math.ceil(left / 1000);
+  if (sec !== lastSecond) {
+    const el = $('#clock');
+    if (el) el.textContent = clock(left);
+    if (sec <= 3 && lastSecond !== null) alerts.tick(state.settings);
+    lastSecond = sec;
+  }
+}
+setInterval(tickTimer, 200);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tickTimer(); });
+
+function resetReps() {
+  const w = state.active;
+  if (w) reps = L.suggestedReps(w.items[w.current]);
+}
+
+/** Aplica un cambio al entrenamiento dejando cómo deshacerlo. */
+let lastChange = 0;
+function change(fn) {
+  // Un doble toque en "Listo" no debe saltarse también el descanso.
+  if (Date.now() - lastChange < 500) return;
+  lastChange = Date.now();
+  undo.push(JSON.stringify(state.active));
+  if (undo.length > 30) undo.shift();
+  fn(state.active);
+  resetReps();
+  commit();
+  closeSheet();
+  render();
+}
+
+// ---------- Editores ----------
+function editExercise(dayId, id) {
+  const day = dayById(dayId);
+  const found = day.exercises.find((e) => e.id === id);
+  const ex = found ?? { ...L.normalizeExercise({}), name: '', group: 'Pecho' };
+  editing = { dayId, ex, isNew: !found };
+  const i = day.exercises.indexOf(found);
+  openSheet(`<form id="ex-form"><h2>${found ? 'Editar ejercicio' : 'Nuevo ejercicio'}</h2>
+    <div class="field"><label for="f-name">Nombre</label><input id="f-name" name="name" value="${esc(ex.name)}" maxlength="60" autocomplete="off" required></div>
+    <div class="field"><label for="f-group">Grupo muscular</label><select id="f-group" name="group">${L.GROUPS.map((g) => `<option ${g === ex.group ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
+    ${stepper('weight', 'Peso', ex.weight, state.settings.step, 'kg')}
+    ${stepper('initial', 'Serie inicial', ex.initial, 1, 'reps')}
+    ${stepper('target', 'Meta de repeticiones efectivas', ex.target, 1, 'reps')}
+    <p class="muted">El ejercicio termina al llegar a la meta. Con 22, tres mini series de 8 lo cierran en 24.</p>
+    <div class="field"><label for="f-pair">En pareja con</label><select id="f-pair" name="pairId"><option value="">Ninguno</option>${day.exercises.filter((e) => e !== found).map((e) =>
+      `<option value="${esc(e.id)}" ${e.id === ex.pairId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div>
+    <div class="stack"><button class="btn primary" type="submit">Guardar</button>
+    ${found ? `<div class="row"><button type="button" class="btn" data-act="move-ex" data-by="-1" ${i === 0 ? 'disabled' : ''}>Subir</button>
+      <button type="button" class="btn" data-act="move-ex" data-by="1" ${i === day.exercises.length - 1 ? 'disabled' : ''}>Bajar</button></div>
+      <button type="button" class="btn danger" data-act="del-ex">Eliminar ejercicio</button>` : ''}
+    <button type="button" class="btn" data-act="close">Cancelar</button></div></form>`);
+}
+
+function editDay(id) {
+  const d = dayById(id);
+  const i = state.days.indexOf(d);
+  openSheet(`<form id="day-form" data-id="${d ? esc(d.id) : ''}"><h2>${d ? 'Editar día' : 'Nuevo día'}</h2>
+    <div class="field"><label for="f-day">Nombre</label><input id="f-day" name="name" maxlength="60" autocomplete="off" required
+      value="${esc(d?.name ?? `Día ${String.fromCharCode(65 + (state.days.length % 26))}`)}"></div>
+    <div class="stack"><button class="btn primary" type="submit">Guardar</button>
+    ${d ? `<div class="row"><button type="button" class="btn" data-act="move-day" data-id="${esc(id)}" data-by="-1" ${i === 0 ? 'disabled' : ''}>Subir</button>
+      <button type="button" class="btn" data-act="move-day" data-id="${esc(id)}" data-by="1" ${i === state.days.length - 1 ? 'disabled' : ''}>Bajar</button></div>
+      <button type="button" class="btn danger" data-act="del-day" data-id="${esc(id)}">Eliminar día</button>` : ''}
+    <button type="button" class="btn" data-act="close">Cancelar</button></div></form>`);
+}
+
+function move(list, item, by) {
+  const i = list.indexOf(item);
+  const j = i + by;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+}
+
+function changeRoutine(fn) {
+  fn();
+  state = L.normalizeState(state);
+  commit();
+  closeSheet();
+  render();
+}
+
+// ---------- Acciones ----------
+const actions = {
+  tab: (d) => { tab = d.id; render(); scrollTo(0, 0); },
+  close: closeSheet,
+  confirm: () => { const run = onConfirm; onConfirm = null; closeSheet(); run?.(); },
+  reload: () => location.reload(),
+
+  example: () => changeRoutine(() => { state.days = L.exampleDays(); }),
+  'pick-day': (d) => { state.nextDayId = d.id; commit(); render(); scrollTo(0, 0); },
+  start: () => {
+    state.active = L.createWorkout(dayById(state.nextDayId), state.settings, Date.now());
+    undo = [];
+    training = true;
+    resetReps();
+    commit();
+    render();
+    persist();
+  },
+  resume: () => { training = true; resetReps(); render(); },
+  leave: () => {
+    onConfirm = null;
+    openSheet(`<h2>¿Salir del entrenamiento?</h2><div class="stack">
+      <button class="btn primary" data-act="close">Seguir entrenando</button>
+      <button class="btn" data-act="pause">Volver al inicio y retomar después</button>
+      <button class="btn" data-act="finish">Terminar y guardar lo hecho</button>
+      <button class="btn danger" data-act="discard">Descartar entrenamiento</button></div>`);
+  },
+  pause: () => { training = false; tab = 'hoy'; closeSheet(); render(); },
+  discard: () => ask({
+    title: '¿Descartar?', text: 'Se borran las series de este entrenamiento y la rutina no avanza.', yes: 'Descartar', danger: true,
+    run: () => { state.active = null; training = false; tab = 'hoy'; commit(); render(); },
+  }),
+  finish: () => {
+    const w = state.active;
+    const s = L.toSession(w, Date.now());
+    if (s) {
+      state.sessions.push(s);
+      state.nextDayId = L.dayAfter(state.days, w.dayId);
+    }
+    state.active = null;
+    training = false;
+    tab = 'hoy';
+    undo = [];
+    commit();
+    closeSheet();
+    render();
+    scrollTo(0, 0);
+    toast(s ? 'Sesión guardada. La rutina avanzó al siguiente día.' : 'No había series que guardar.');
+  },
+
+  rep: (d) => { reps = Math.min(100, Math.max(0, reps + Number(d.by))); renderTraining(); },
+  log: () => {
+    if (!reps) { toast('Anota al menos una repetición.'); return; }
+    change((w) => L.registerSet(w, reps, state.settings, Date.now()));
+  },
+  'skip-rest': () => change(L.endRest),
+  plus15: () => change((w) => { if (w.timer) { w.timer.endsAt += 15_000; w.timer.total += 15; } }),
+  goto: (d) => change((w) => L.goTo(w, Number(d.i))),
+  'end-ex': () => change((w) => L.endExercise(w, state.settings, Date.now())),
+  undo: () => {
+    if (!undo.length) return;
+    const w = JSON.parse(undo.pop());
+    if (w.timer && L.remaining(w, Date.now()) <= 0) L.endRest(w);
+    state.active = w;
+    resetReps();
+    commit();
+    render();
+  },
+  queue: () => {
+    const w = state.active;
+    const label = { pending: 'Pendiente', done: 'Listo', skipped: 'Saltado' };
+    openSheet(`<h2>Ejercicios de hoy</h2><ol class="list">${w.items.map((i, n) => `<li ${n === w.current ? 'class="on"' : ''}><button data-act="goto" data-i="${n}">
+      <b>${esc(i.name)}</b><small>${n === w.current ? 'Actual' : label[i.status]}${i.sets.length ? `, ${i.sets.map((s) => s.reps).join(' + ')}` : ''}</small></button></li>`).join('')}</ol>
+      <div class="stack">${w.phase === 'restEx' ? '' : `<button class="btn" data-act="end-ex">${w.items[w.current].sets.length ? 'Terminar este ejercicio ahora' : 'Saltar este ejercicio'}</button>`}
+      <button class="btn" data-act="close">Volver</button></div>`);
+  },
+  weight: () => {
+    const i = state.active.items[state.active.current];
+    openSheet(`<form id="weight-form" data-i="${state.active.current}"><h2>Peso de ${esc(i.name)}</h2>${stepper('weight', 'Peso', i.weight, state.settings.step, 'kg')}
+      <p class="muted">Se usa desde la próxima serie y queda guardado en tu rutina.</p>
+      <div class="stack"><button class="btn primary" type="submit">Guardar</button><button type="button" class="btn" data-act="close">Cancelar</button></div></form>`);
+  },
+
+  'new-day': () => editDay(null),
+  'edit-day': (d) => editDay(d.id),
+  'move-day': (d) => changeRoutine(() => move(state.days, dayById(d.id), Number(d.by))),
+  'del-day': (d) => ask({
+    title: `¿Eliminar ${dayById(d.id).name}?`, text: 'Se borra el día con sus ejercicios. Las sesiones ya guardadas se conservan.', yes: 'Eliminar', danger: true,
+    run: () => changeRoutine(() => {
+      if (state.nextDayId === d.id) state.nextDayId = L.dayAfter(state.days, d.id);
+      state.days = state.days.filter((x) => x.id !== d.id);
+    }),
+  }),
+  'new-ex': (d) => editExercise(d.day, null),
+  'edit-ex': (d) => editExercise(d.day, d.id),
+  'move-ex': (d) => { const { dayId, ex } = editing; changeRoutine(() => move(dayById(dayId).exercises, ex, Number(d.by))); },
+  'del-ex': () => {
+    const { dayId, ex } = editing;
+    ask({
+      title: `¿Eliminar ${ex.name}?`, text: 'Se quita de la rutina. Las sesiones ya guardadas se conservan.', yes: 'Eliminar', danger: true,
+      run: () => changeRoutine(() => { const day = dayById(dayId); day.exercises = day.exercises.filter((e) => e.id !== ex.id); }),
+    });
+  },
+
+  step: (d) => {
+    const input = document.getElementById(d.for);
+    const v = parseFloat(input.value.replace(',', '.')) || 0;
+    input.value = kg(Math.max(0, v + Number(d.by)));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  },
+  'test-alarm': () => alerts.alarm(state.settings),
+  export: async () => { if (await exportBackup(state)) toast('Respaldo listo.'); },
+  import: () => $('#file').click(),
+};
+
+document.addEventListener('click', (ev) => {
+  alerts.unlockAudio();
+  if (ev.target === sheet) { closeSheet(); return; }
+  const b = ev.target.closest('[data-act]');
+  if (b && !b.disabled) actions[b.dataset.act]?.(b.dataset);
+});
+
+document.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const f = Object.fromEntries(new FormData(ev.target));
+  if (ev.target.id === 'ex-form') {
+    const { dayId, ex, isNew } = editing;
+    if (!f.name.trim()) return;
+    changeRoutine(() => {
+      const list = dayById(dayId).exercises;
+      const next = L.normalizeExercise({ ...f, id: ex.id, pairId: ex.pairId });
+      if (isNew) list.push(next); else list[list.findIndex((e) => e.id === ex.id)] = next;
+      L.setPair(list, ex.id, f.pairId || null);
+    });
+  } else if (ev.target.id === 'day-form') {
+    const id = ev.target.dataset.id;
+    if (!f.name.trim()) return;
+    changeRoutine(() => { if (id) dayById(id).name = f.name; else state.days.push({ id: L.uid(), name: f.name, exercises: [] }); });
+    if (!id) { tab = 'rutina'; render(); }
+  } else if (ev.target.id === 'weight-form') {
+    const w = state.active;
+    const item = w.items[Number(ev.target.dataset.i)];
+    item.weight = L.normalizeExercise({ weight: f.weight }).weight;
+    const ex = dayById(w.dayId)?.exercises.find((e) => e.id === item.exId);
+    if (ex) ex.weight = item.weight;
+    commit();
+    closeSheet();
+    render();
+  }
+});
+
+document.addEventListener('change', async (ev) => {
+  const form = ev.target.closest('#settings');
+  if (form) {
+    const f = Object.fromEntries(new FormData(form));
+    for (const k of ['sound', 'vibrate', 'countInitial']) f[k] = form.elements[k].checked;
+    state = L.normalizeState({ ...state, settings: f });
+    for (const k of ['restSet', 'restEx', 'step']) form.elements[k].value = kg(state.settings[k]);
+    commit();
+  } else if (ev.target.id === 'file') {
+    const file = ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    try {
+      const next = L.parseBackup(await file.text());
+      ask({
+        title: '¿Reemplazar tus datos?', yes: 'Reemplazar', danger: true,
+        text: `El respaldo trae ${plural(next.days.length, 'día', 'días')} de rutina y ${plural(next.sessions.length, 'sesión', 'sesiones')}. Lo que hay ahora en este teléfono se pierde.`,
+        run: () => { state = next; undo = []; training = false; tab = 'hoy'; commit(); render(); toast('Respaldo importado.'); },
+      });
+    } catch (e) { toast(e.message); }
+  }
+});
+
+resetReps();
+render();
+
+if ('serviceWorker' in navigator) {
+  const hadOne = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadOne && !training) toast('Hay una versión nueva.', { act: 'reload', label: 'Actualizar' });
+  });
+}
