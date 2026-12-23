@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS = {
   restEx: 180,        // descanso entre ejercicios (s)
   countInitial: false, // ¿la serie inicial suma a la meta?
   step: 2.5,          // salto de peso (kg)
+  easyMinis: 2,       // llegar a la meta en esta cantidad de mini series, o menos, es "fácil"
   sound: true,
   vibrate: true,
 };
@@ -35,6 +36,7 @@ export function normalizeExercise(e) {
     pairId: typeof e.pairId === 'string' ? e.pairId : null,
     // Sin el campo: ejercicio creado antes de que hubiera imágenes. null: el usuario eligió no tener.
     img: e.img === undefined ? guessImage(e.name) : CATALOG.some((c) => c.id === e.img) ? e.img : null,
+    snooze: typeof e.snooze === 'string' ? e.snooze : null, // sesión en que se dijo "ahora no" a subir el peso
   };
 }
 
@@ -111,6 +113,7 @@ export function normalizeState(raw) {
       restEx: int(s.restEx, 180, 5, 1800),
       countInitial: !!s.countInitial,
       step: num(s.step, 2.5, 0.25, 50),
+      easyMinis: int(s.easyMinis, 2, 1, 10),
       sound: s.sound !== false,
       vibrate: s.vibrate !== false,
     },

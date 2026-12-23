@@ -1,9 +1,9 @@
 // Subir VERSION en cada publicación: es lo que hace llegar los cambios al teléfono.
-const VERSION = '5';
+const VERSION = '6';
 const PREFIX = 'rutina-gym-'; // github.io comparte cachés entre proyectos: solo se tocan las propias
 const CACHE = PREFIX + VERSION;
 const IMAGES = PREFIX + 'img-1'; // aparte, para no bajar las ilustraciones en cada versión
-const FILES = ['./', 'index.html', 'app.css', 'manifest.webmanifest', 'js/app.js', 'js/logic.js', 'js/catalog.js', 'js/calendar.js', 'js/store.js', 'js/alerts.js',
+const FILES = ['./', 'index.html', 'app.css', 'manifest.webmanifest', 'js/app.js', 'js/logic.js', 'js/catalog.js', 'js/calendar.js', 'js/progress.js', 'js/store.js', 'js/alerts.js',
   'icons/180.png', 'icons/192.png', 'icons/512.png'];
 
 self.addEventListener('install', (e) => {

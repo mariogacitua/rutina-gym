@@ -1,6 +1,7 @@
 import * as L from './logic.js';
 import { CATALOG, searchCatalog } from './catalog.js';
 import * as C from './calendar.js';
+import * as P from './progress.js';
 import { load, save, persist, exportBackup } from './store.js';
 import * as alerts from './alerts.js';
 
@@ -11,6 +12,9 @@ let reps = 0;                  // repeticiones en pantalla, aún sin registrar
 let undo = [];
 let lastSecond = null;
 let editing = null;            // { dayId, ex, isNew }
+let histView = 'ejercicios';
+let histLimit = 20;
+let chart = null;               // { ex, metric, i } del ejercicio abierto en Historial
 let month = null;               // { y, m } visible en el calendario
 let pick = { q: '', group: '', machine: true }; // filtros del catálogo
 
@@ -54,9 +58,9 @@ function render() {
   document.body.classList.toggle('training', !!inTraining);
   alerts.keepAwake(!!inTraining);
   if (inTraining) { renderTraining(); return; }
-  const views = { hoy: viewHoy, calendario: viewCalendario, rutina: viewRutina, ajustes: viewAjustes };
+  const views = { hoy: viewHoy, calendario: viewCalendario, historial: viewHistorial, rutina: viewRutina, ajustes: viewAjustes };
   app.innerHTML = `<main>${views[tab]()}</main>
-    <nav>${[['hoy', 'Hoy'], ['calendario', 'Calendario'], ['rutina', 'Rutina'], ['ajustes', 'Ajustes']].map(([id, label]) =>
+    <nav>${[['hoy', 'Hoy'], ['calendario', 'Calendario'], ['historial', 'Historial'], ['rutina', 'Rutina'], ['ajustes', 'Ajustes']].map(([id, label]) =>
       `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${label}</button>`).join('')}</nav>`;
 }
 
@@ -137,13 +141,98 @@ function viewCalendario() {
     ${next.length ? `<h2>Próximas sesiones</h2><ol class="list">${next.map((u) => `<li><b>${esc(dayById(u.dayId).name)}</b><small>${u.key === t ? 'Hoy' : longDate(u.key)}</small></li>`).join('')}</ol>` : ''}`;
 }
 
+const sessionItems = (s) => `<ol class="list">${s.items.map((i) => `<li><b>${esc(i.name)}</b><small>${kg(i.sets.at(-1)?.weight ?? 0)} kg, ${i.sets.map((x) => x.reps).join(' + ')}</small></li>`).join('')}</ol>`;
+
+// ---------- Historial ----------
+const shortDate = (t) => new Date(t).toLocaleDateString('es-CL', { day: 'numeric', month: 'short' });
+const minutes = (s) => Math.max(1, Math.round((s.finishedAt - s.startedAt) / 60000));
+
+function viewHistorial() {
+  const tabs = `<div class="seg" role="group" aria-label="Ver por">${[['ejercicios', 'Ejercicios'], ['sesiones', 'Sesiones']].map(([id, l]) =>
+    `<button data-act="hist-view" data-id="${id}" aria-pressed="${histView === id}">${l}</button>`).join('')}</div>`;
+  if (!state.sessions.length) return '<h1>Historial</h1><p>Aquí verás tus sesiones y cómo avanzas en cada ejercicio. Aparecen cuando guardas tu primer entrenamiento.</p>';
+
+  if (histView === 'sesiones') {
+    const all = [...state.sessions].reverse();
+    return `<h1>Historial</h1>${tabs}<ol class="list">${all.slice(0, histLimit).map((s) => `<li><button data-act="session" data-id="${esc(s.id)}">
+      <b>${esc(s.dayName)}</b><small class="cap">${longDate(C.key(s.startedAt))}</small><small>${s.manual ? 'Marcada a mano' : `${plural(s.items.length, 'ejercicio', 'ejercicios')}, ${minutes(s)} min`}</small></button></li>`).join('')}</ol>
+      ${all.length > histLimit ? '<button class="btn" data-act="hist-more">Ver más</button>' : ''}`;
+  }
+  const list = P.exerciseHistory(state);
+  return `<h1>Historial</h1>${tabs}${list.length ? `<ol class="list">${list.map((h) => {
+    const a = h.points[0];
+    const b = h.points.at(-1);
+    const change = Math.round((b.weight - a.weight) * 100) / 100;
+    return `<li><button data-act="progress" data-key="${esc(h.key)}"><span class="ex">${thumb(h.img)}<span><b>${esc(h.name)}</b>
+      <small>${kg(b.weight)} kg, ${b.reps.join(' + ')}</small>${change ? `<small class="${change > 0 ? 'pair' : ''}">${change > 0 ? 'Subiste' : 'Bajaste'} ${kg(Math.abs(change))} kg desde el ${shortDate(a.t)}</small>` : ''}</span></span></button></li>`;
+  }).join('')}</ol>` : '<p>Tus sesiones marcadas a mano no tienen series. Entrena con la app para ver tu progreso.</p>'}`;
+}
+
+function openProgress(key) {
+  const ex = P.exerciseHistory(state).find((h) => h.key === key);
+  if (!ex) return;
+  const bodyweight = ex.points.every((p) => !p.weight);
+  chart = { ex, metric: bodyweight ? 'avg' : 'weight', i: ex.points.length - 1 };
+  const best = ex.points.reduce((a, b) => (b.weight > a.weight || (b.weight === a.weight && b.avg > a.avg) ? b : a));
+  openSheet(`<h2>${esc(ex.name)}</h2>
+    <div class="stats"><p><b>${bodyweight ? kg(best.avg) : kg(best.weight)}</b>${bodyweight ? 'reps por mini serie, tu mejor' : 'kg, mejor peso'}</p><p><b>${ex.points.length}</b>${ex.points.length === 1 ? 'sesión' : 'sesiones'}</p></div>
+    <div class="seg" role="group" aria-label="Medida del gráfico">${[['weight', 'Peso'], ['avg', 'Reps por mini serie']].map(([id, l]) => `<button data-act="metric" data-id="${id}">${l}</button>`).join('')}</div>
+    <div id="chart"></div>
+    <table><thead><tr><th>Fecha</th><th>Peso</th><th>Series</th></tr></thead><tbody>${[...ex.points].reverse().map((p) =>
+      `<tr><td>${shortDate(p.t)}</td><td>${kg(p.weight)} kg</td><td>${p.reps.join(' + ')}</td></tr>`).join('')}</tbody></table>
+    <button class="btn" data-act="close">Cerrar</button>`);
+  drawChart();
+}
+
+function drawChart() {
+  const { ex, metric, i } = chart;
+  const box = $('#chart');
+  const W = Math.max(260, box.clientWidth);
+  const H = 210;
+  const pad = { left: 44, right: 16, top: 14, bottom: 28 };
+  const g = P.layout(ex.points, metric, W, H, pad);
+  const p = ex.points[i];
+  const [px, py] = g.xy[i];
+  const n = ex.points.length;
+  for (const b of sheet.querySelectorAll('[data-act=metric]')) b.setAttribute('aria-pressed', b.dataset.id === metric);
+  const dots = n <= 25 ? g.xy.map(([x, y]) => `<circle class="dot" cx="${x}" cy="${y}" r="4.5"/>`).join('') : '';
+  box.innerHTML = `<p class="readout" aria-live="polite"><b>${metric === 'weight' ? `${kg(p.weight)} kg` : p.minis ? `${kg(p.avg)} por mini serie` : 'Sin mini series'}</b>
+      <span>${shortDate(p.t)}: ${metric === 'weight' ? '' : `${kg(p.weight)} kg, `}${p.reps.join(' + ')}</span></p>
+    <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" tabindex="0" role="img" aria-label="${metric === 'weight' ? 'Peso' : 'Repeticiones por mini serie'} en cada sesión. Usa las flechas para recorrer.">
+      ${g.ticks.map((t) => `<line class="grid" x1="${pad.left}" x2="${W - pad.right}" y1="${t.y}" y2="${t.y}"/><text x="${pad.left - 8}" y="${t.y + 5}" text-anchor="end">${kg(t.v)}</text>`).join('')}
+      <line class="cross" x1="${px}" x2="${px}" y1="${pad.top}" y2="${H - pad.bottom}"/>
+      <polyline points="${g.xy.map((c) => c.join(',')).join(' ')}"/>${dots}<circle class="dot sel" cx="${px}" cy="${py}" r="8"/>
+      ${n > 1 ? `<text x="${pad.left}" y="${H - 6}">${shortDate(ex.points[0].t)}</text><text x="${W - pad.right}" y="${H - 6}" text-anchor="end">${shortDate(ex.points[n - 1].t)}</text>`
+        : `<text x="${px}" y="${H - 6}" text-anchor="middle">${shortDate(p.t)}</text>`}
+    </svg>${n > 1 ? '<p class="muted">Desliza sobre el gráfico para ver cada sesión.</p>' : '<p class="muted">Con la próxima sesión empieza a dibujarse la curva.</p>'}`;
+  chart.xs = g.xy.map((c) => c[0]);
+}
+
+/** Selecciona la sesión más cercana al dedo. */
+function chartPointer(ev) {
+  const svg = ev.target.closest?.('#chart svg');
+  if (!svg || !chart || (ev.type === 'pointermove' && ev.pointerType !== 'mouse' && !ev.pressure)) return;
+  const r = svg.getBoundingClientRect();
+  const x = (ev.clientX - r.left) * (svg.viewBox.baseVal.width / r.width);
+  const i = chart.xs.reduce((best, v, k) => (Math.abs(v - x) < Math.abs(chart.xs[best] - x) ? k : best), 0);
+  if (i !== chart.i) { chart.i = i; drawChart(); }
+}
+
+function raiseCards(day) {
+  return day.exercises.map((e) => {
+    const w = P.suggestWeight(e, state.sessions, state.settings);
+    return w === null ? '' : `<section class="raise"><p><b>${esc(e.name)}: sube a ${kg(w)} kg</b>Llegaste fácil a la meta con ${kg(e.weight)} kg en tus últimas dos sesiones.</p>
+      <div class="row"><button class="btn" data-act="raise-no" data-id="${esc(e.id)}">Ahora no</button><button class="btn primary" data-act="raise" data-id="${esc(e.id)}">Subir</button></div></section>`;
+  }).join('');
+}
+
 function openCalDay(k) {
   const sessions = C.byDate(state.sessions).get(k) ?? [];
   const title = `<h2 class="cap">${longDate(k)}</h2>`;
   const close = '<button class="btn" data-act="close">Cerrar</button>';
   if (sessions.length) {
     openSheet(`${title}${sessions.map((s) => `<p><b>${esc(s.dayName)}</b></p>${s.items.length
-      ? `<ol class="list">${s.items.map((i) => `<li><b>${esc(i.name)}</b><small>${kg(i.sets.at(-1)?.weight ?? 0)} kg, ${i.sets.map((x) => x.reps).join(' + ')}</small></li>`).join('')}</ol>`
+      ? sessionItems(s)
       : `<p class="muted">Marcado a mano, sin series registradas.</p><button class="btn danger" data-act="unmark" data-id="${esc(s.id)}">Quitar marca</button>`}`).join('')}${close}`);
   } else if (k > today()) {
     const u = C.upcoming(state, today(), k).find((x) => x.key === k);
@@ -168,6 +257,7 @@ function viewHoy() {
   const { lead, note } = todayStatus();
   return `<p class="lead">${lead}</p><h1>${esc(day.name)}</h1>${note ? `<p>${note}</p>` : ''}
     ${state.plan.length ? streakBox() : '<button class="btn" data-act="tab" data-id="calendario">Elegir mis días de entrenamiento</button>'}
+    ${state.active ? '' : raiseCards(day)}
     ${day.exercises.length ? `<ol class="list">${day.exercises.map((e) => `<li>${exLine(e, day.exercises)}</li>`).join('')}</ol>`
       : '<p>Este día aún no tiene ejercicios. Agrégalos en Rutina.</p>'}
     ${last ? `<p class="muted">Última sesión: ${esc(last.dayName)}, ${longDate(C.key(last.startedAt))}.</p>` : ''}
@@ -199,6 +289,7 @@ function viewAjustes() {
     ${stepper('restSet', 'Descanso entre mini series', s.restSet, 5, 's')}
     ${stepper('restEx', 'Descanso entre ejercicios', s.restEx, 15, 's')}
     ${stepper('step', 'Salto de peso', s.step, 0.5, 'kg')}
+    ${stepper('easyMinis', 'Sugerir más peso si llego a la meta en', s.easyMinis, 1, 'mini series o menos')}
     ${toggle('sound', 'Sonido', s.sound)}
     ${toggle('vibrate', 'Vibración', s.vibrate, alerts.canVibrate() ? '' : 'Este navegador no permite vibrar')}
     ${toggle('countInitial', 'La serie inicial suma a la meta', s.countInitial, 'Rige desde el próximo entrenamiento')}
@@ -404,6 +495,29 @@ function changeRoutine(fn) {
 
 // ---------- Acciones ----------
 const actions = {
+  'hist-view': (d) => { histView = d.id; render(); },
+  'hist-more': () => { histLimit += 30; render(); },
+  progress: (d) => openProgress(d.key),
+  metric: (d) => { chart.metric = d.id; drawChart(); },
+  session: (d) => {
+    const s = state.sessions.find((x) => x.id === d.id);
+    openSheet(`<h2>${esc(s.dayName)}</h2><p class="cap">${longDate(C.key(s.startedAt))}${s.manual ? '' : `, ${minutes(s)} min`}</p>
+      ${s.items.length ? sessionItems(s) : '<p class="muted">Marcada a mano, sin series registradas.</p>'}
+      <div class="stack"><button class="btn danger" data-act="${s.manual ? 'unmark' : 'del-session'}" data-id="${esc(s.id)}">${s.manual ? 'Quitar marca' : 'Eliminar sesión'}</button>
+      <button class="btn" data-act="close">Cerrar</button></div>`);
+  },
+  'del-session': (d) => ask({
+    title: '¿Eliminar esta sesión?', text: 'Se borra del historial, del calendario y de la racha, y no se puede recuperar. La rutina sigue donde está.', yes: 'Eliminar', danger: true,
+    run: () => { state.sessions = state.sessions.filter((s) => s.id !== d.id); commit(); render(); },
+  }),
+  raise: (d) => {
+    const e = dayById(state.nextDayId).exercises.find((x) => x.id === d.id);
+    e.weight = P.suggestWeight(e, state.sessions, state.settings) ?? e.weight;
+    commit();
+    render();
+    toast(`${e.name} quedó en ${kg(e.weight)} kg.`);
+  },
+  'raise-no': (d) => { P.snooze(dayById(state.nextDayId).exercises.find((x) => x.id === d.id), state.sessions); commit(); render(); },
   weekday: (d) => {
     const set = new Set(C.planAt(state.plan, today()));
     const n = Number(d.d);
@@ -426,7 +540,7 @@ const actions = {
     toast(advanced ? 'Día marcado. La rutina avanzó.' : 'Día marcado.');
   },
   unmark: (d) => { L.removeManual(state, d.id); commit(); closeSheet(); render(); },
-  tab: (d) => { tab = d.id; month = null; render(); scrollTo(0, 0); },
+  tab: (d) => { tab = d.id; month = null; histLimit = 20; render(); scrollTo(0, 0); },
   close: closeSheet,
   confirm: () => { const run = onConfirm; onConfirm = null; closeSheet(); run?.(); },
   reload: () => location.reload(),
@@ -563,6 +677,17 @@ document.addEventListener('click', (ev) => {
   if (b && !b.disabled) actions[b.dataset.act]?.(b.dataset);
 });
 
+document.addEventListener('pointerdown', chartPointer);
+document.addEventListener('pointermove', chartPointer);
+document.addEventListener('keydown', (ev) => {
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+  if (!by || !chart || !ev.target.closest?.('#chart svg')) return;
+  ev.preventDefault();
+  chart.i = Math.min(chart.ex.points.length - 1, Math.max(0, chart.i + by));
+  drawChart();
+  $('#chart svg').focus();
+});
+
 document.addEventListener('submit', (ev) => {
   ev.preventDefault();
   if (ev.target.id === 'pick-form') { document.activeElement?.blur(); return; }
@@ -572,7 +697,7 @@ document.addEventListener('submit', (ev) => {
     if (!f.name.trim()) return;
     changeRoutine(() => {
       const list = dayById(dayId).exercises;
-      const next = L.normalizeExercise({ ...f, id: ex.id, img: ex.img, pairId: list.find((e) => e.id === ex.id)?.pairId ?? null });
+      const next = L.normalizeExercise({ ...f, id: ex.id, img: ex.img, snooze: ex.snooze, pairId: list.find((e) => e.id === ex.id)?.pairId ?? null });
       if (isNew) list.push(next); else list[list.findIndex((e) => e.id === ex.id)] = next;
       L.setPair(list, ex.id, f.pairId || null);
     });
@@ -606,7 +731,7 @@ document.addEventListener('change', async (ev) => {
     const f = Object.fromEntries(new FormData(form));
     for (const k of ['sound', 'vibrate', 'countInitial']) f[k] = form.elements[k].checked;
     state = L.normalizeState({ ...state, settings: f });
-    for (const k of ['restSet', 'restEx', 'step']) form.elements[k].value = kg(state.settings[k]);
+    for (const k of ['restSet', 'restEx', 'step', 'easyMinis']) form.elements[k].value = kg(state.settings[k]);
     commit();
   } else if (ev.target.id === 'file') {
     const file = ev.target.files[0];
